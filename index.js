@@ -18,12 +18,73 @@ let attendanceOpen = false;
 let activeClass = null;
 let todayColumnIndex = null;
 
-const server = http.createServer((req, res) => {
-  res.writeHead(200, { "Content-Type": "text/plain" });
-  res.end("Attendance Bot is active and running!\n");
+
+const PORT = process.env.PORT || 10000;
+const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET;
+const PUBLIC_URL = (
+  process.env.RENDER_EXTERNAL_URL ||
+  process.env.WEBHOOK_URL ||
+  ""
+).replace(/\/+$/, "");
+
+const WEBHOOK_PATH = "/telegram-webhook";
+
+const bot = new TelegramBot(process.env.BOT_TOKEN, {
+  polling: false
 });
-server.listen(process.env.PORT || 10000, () => console.log("🚀 Web server active"));
-const bot = new TelegramBot(process.env.BOT_TOKEN, { polling: false });
+
+const server = http.createServer((req, res) => {
+  // Health check
+  if (req.method === "GET" && req.url === "/health") {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    return res.end("Attendance Bot is running!");
+  }
+
+  // Telegram webhook endpoint
+  if (req.method !== "POST" || req.url !== WEBHOOK_PATH) {
+    res.writeHead(404);
+    return res.end("Not found");
+  }
+
+  // Verify Telegram's secret header
+  if (
+    !WEBHOOK_SECRET ||
+    req.headers["x-telegram-bot-api-secret-token"] !== WEBHOOK_SECRET
+  ) {
+    res.writeHead(401);
+    return res.end("Unauthorized");
+  }
+
+  let body = "";
+
+  req.on("data", chunk => {
+    body += chunk.toString();
+  });
+
+  req.on("end", () => {
+    try {
+      const update = JSON.parse(body);
+
+      bot.processUpdate(update);
+
+      res.writeHead(200, {
+        "Content-Type": "text/plain"
+      });
+
+      res.end("OK");
+    } catch (error) {
+      console.error("Webhook processing error:", error);
+
+      res.writeHead(400);
+      res.end("Invalid update");
+    }
+  });
+});
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`🚀 Webhook server listening on port ${PORT}`);
+});
+
 let mutationQueue = Promise.resolve();
 function withMutationLock(operation) {
   const result = mutationQueue.then(operation, operation);
@@ -322,13 +383,38 @@ bot.onText(/^\/p\s+(\d+)$/, (msg, match) => adminMark(msg, match, "✔", "✅ Ma
 bot.onText(/^\/n\s+(\d+)$/, (msg, match) => adminMark(msg, match, "❌", "❌ Marked absent:"));
 bot.onText(/^\/mark_permission\s+(\d+)$/, (msg, match) => adminMark(msg, match, "P", "🅿️ Marked permission:"));
 
+
 (async () => {
   try {
+    if (!process.env.BOT_TOKEN) {
+      throw new Error("BOT_TOKEN is missing");
+    }
+
+    if (!WEBHOOK_SECRET) {
+      throw new Error("WEBHOOK_SECRET is missing");
+    }
+
+    if (!PUBLIC_URL) {
+      throw new Error("Render public URL is missing");
+    }
+
     await setupSheets();
-    if (!(await testConnection())) throw new Error("Google Sheets connection failed");
-    await bot.startPolling();
+
+    if (!(await testConnection())) {
+      throw new Error("Google Sheets connection failed");
+    }
+
+    const webhookUrl = `${PUBLIC_URL}${WEBHOOK_PATH}`;
+
+    await bot.setWebHook(webhookUrl, {
+      secret_token: WEBHOOK_SECRET
+    });
+
+    console.log("✅ Telegram webhook registered");
     console.log("🚀 Attendance Bot running with six class tabs");
+
   } catch (error) {
-    console.error("❌ Startup failed; Telegram polling was not started:", error.message);
+    console.error("❌ Startup failed:", error);
   }
 })();
+
